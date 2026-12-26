@@ -1,0 +1,26 @@
+﻿Service: stopped | USB trigger: A69C:8D80
+8D81 MI_02 WLAN ready: AIC8800D80 USB WiFi {2962BB88-25F6-4BCC-BE50-D1B75C12A8B0}
+gtxaspec U02 IPC 固件 SHA-256 及 UsbDk 接口检查通过。
+
+CompositeDevice : USB\VID_A69C&PID_8D81\20220103
+LocationPaths   : PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)#USB(7)#USB(4), ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP2)#ACPI(PTXH)#ACPI(RHUB)#ACPI(POT7)#USB(4)
+ParentHub       : USB\VID_05E3&PID_0610\6&268bff9b&0&7
+Address         : 4
+
+
+Name                 : WLAN 3
+InterfaceDescription : AIC8800D80 USB WiFi
+Status               : Disconnected
+DriverVersion        : 14.46.40.644
+PnPDeviceID          : USB\VID_A69C&PID_8D81&MI_02\8&23e8fd61&0&0002
+
+2026-12-26 16:50:31.082 USB trigger | Started
+2026-12-26 16:50:33.390 USB trigger | 8D80 detected | PCIROOT(0)#PCI(0103)#PCI(0000)#USBROOT(0)#USB(7)#USB(4)
+2026-12-26 16:50:35.191 USB trigger | C7 verified, gtxaspec U02 IPC: 376 blocks transferred and RAM checked. Waiting for 8D81 MI_02 WLAN
+2026-12-26 16:50:35.193 USB trigger | Loaded | 8D81 MI_02 WLAN: AIC8800D80 USB WiFi {2962BB88-25F6-4BCC-BE50-D1B75C12A8B0}
+2026-12-26 16:50:35.193 USB trigger | Stopped
+PASS
+
+2026-12-26 16:50:59 WLAN 3 scan completed. Available networks: 3
+2026-12-26 16:51:53 WLAN 3 scan completed. Available networks: 4
+2026-12-26 16:52:51 WLAN 3 scan completed. Available networks: 3
