@@ -1,5 +1,6 @@
-#requires -Version 5.1
-# Ask Windows for one scan on the board. No connection or profile changes.
+﻿#requires -Version 5.1
+# Scan each live AIC WLAN by GUID. No connection or profile changes.
+param([switch]$RequireTwo)
 $ErrorActionPreference = 'Stop'
 if (-not ('Aic8800.WlanScanTest' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -83,16 +84,39 @@ namespace Aic8800 {
 }
 
 $wifi = @(Get-PnpDevice -Class Net -PresentOnly | Where-Object {
-    $_.InstanceId -eq 'USB\VID_A69C&PID_8D83\20220103' -or (
-        $_.InstanceId -like 'USB\VID_A69C&PID_8D81&MI_02\*' -and
-        (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent).Data -eq 'USB\VID_A69C&PID_8D81\20220103'
-    )
+    $_.InstanceId -match '^USB\\VID_(A69C|368B)&PID_8D81&MI_02\\' -or
+    (!$RequireTwo -and $_.InstanceId -eq 'USB\VID_A69C&PID_8D83\20220103')
 })
-if ($wifi.Count -ne 1) { throw "Expected exactly one live AIC WLAN device (8D83 or 8D81 MI_02). Found $($wifi.Count)." }
-if ($wifi[0].Status -ne 'OK') { throw "Target WLAN device not ready ($($wifi[0].Problem))." }
-$adapter = @(Get-NetAdapter -Physical | Where-Object PnPDeviceID -eq $wifi[0].InstanceId)
-if ($adapter.Count -ne 1 -or $adapter[0].Status -notin 'Up','Disconnected') {
-    throw 'Target WLAN adapter is missing, ambiguous or disabled.'
+if (!$wifi.Count -or ($RequireTwo -and $wifi.Count -ne 2)) {
+    throw "Unexpected number of live AIC WLAN devices ($($wifi.Count))."
 }
-$count = [Aic8800.WlanScanTest]::Count([guid]$adapter[0].InterfaceGuid)
-"$($adapter[0].Name) scan completed. Available networks: $count"
+if (!($wifi.InstanceId -match '^USB\\VID_A69C&PID_8D8')) {
+    throw 'Only a commercial 368B adapter was found. Check the A69C board first.'
+}
+$physical = @(Get-NetAdapter -Physical)
+$targets = @(foreach ($child in $wifi) {
+    $dev = $child.InstanceId
+    if ($child.Status -ne 'OK') { throw "WLAN not ready for $dev ($($child.Problem))" }
+    $parent = $dev
+    if ($dev -match '^USB\\VID_(A69C|368B)&PID_8D81&MI_02\\') {
+        $vid = $Matches[1]
+        $parent = (Get-PnpDeviceProperty -InstanceId $dev -KeyName DEVPKEY_Device_Parent).Data
+        if ($parent -notlike "USB\VID_$vid&PID_8D81\*") { throw "Unexpected parent $parent" }
+    }
+    $path = (Get-PnpDeviceProperty -InstanceId $parent -KeyName DEVPKEY_Device_LocationPaths).Data | Select-Object -First 1
+    if (!$path) { throw "Missing USB location for $parent" }
+    $nic = @($physical | Where-Object PnPDeviceID -eq $dev)
+    if ($nic.Count -ne 1 -or $nic[0].Status -notin 'Up','Disconnected') { throw "Adapter not ready for $dev" }
+    $id = [guid]$nic[0].InterfaceGuid
+    if ($id -eq [guid]::Empty) { throw "Missing interface GUID for $dev" }
+    [pscustomobject]@{Name=$nic[0].Name;Port=$path;Guid=$id;Driver=$nic[0].DriverVersion;Networks=$null}
+})
+# Verify identity before requesting any scans.
+if (@($targets.Guid | Sort-Object -Unique).Count -ne $wifi.Count -or
+    @($targets.Port | Sort-Object -Unique).Count -ne $wifi.Count) {
+    throw 'The USB paths and WLAN interface GUIDs must be distinct.'
+}
+foreach ($target in ($targets | Sort-Object Name)) {
+    $target.Networks = [Aic8800.WlanScanTest]::Count($target.Guid)
+    $target
+}

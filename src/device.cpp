@@ -1,3 +1,6 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include "app.hpp"
 #include "board.hpp"
 #include "usb.hpp"
@@ -10,21 +13,30 @@
 #include <cstring>
 #include <string>
 #include <cwchar>
+#include <vector>
 
 namespace aic {
 namespace {
 constexpr wchar_t bootId[] = L"USB\\VID_A69C&PID_8D80\\20220103";
-constexpr wchar_t runtimeId[] = L"USB\\VID_A69C&PID_8D81\\20220103";
 constexpr wchar_t oldWifiId[] = L"USB\\VID_A69C&PID_8D83\\20220103";
-constexpr wchar_t wifiChild[] = L"USB\\VID_A69C&PID_8D81&MI_02\\";
+struct Parent {
+    DEVINST node;
+    Kind kind;
+    std::wstring path;
+    bool exactBoot;
+};
 
-// Only live nodes with the full VID, PID and serial count. The serial alone
-// is shared with other adapters.
+struct Snapshot {
+    std::vector<Parent> boots;
+    std::vector<Parent> runtime;
+};
+
+// Resolve only live nodes; the original strict boot instance is unchanged.
 bool target(const wchar_t* id, DEVINST& node) {
     return CM_Locate_DevNodeW(&node, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
 }
 
-// First path in the MULTI_SZ. Only used for diagnostics and retry suppression.
+// The first location path identifies the physical port across re-enumeration.
 constexpr size_t locationCapacity = 1024;
 std::wstring location(DEVINST node) {
     wchar_t paths[locationCapacity]{};
@@ -34,26 +46,40 @@ std::wstring location(DEVINST node) {
     return {paths, wcsnlen_s(paths, _countof(paths))};
 }
 
-bool bootPresent() {
-    DEVINST node{};
-    return target(bootId, node);
+Snapshot devices() {
+    wchar_t usb[] = L"USB";
+    constexpr ULONG flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    // A USB arrival between the size query and the list query can grow MULTI_SZ.
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        ULONG size = 0;
+        if (CM_Get_Device_ID_List_SizeW(&size, usb, flags) != CR_SUCCESS || !size)
+            throw std::runtime_error("Unable to size USB device list");
+        std::vector<wchar_t> ids(static_cast<size_t>(size) + 1);
+        const auto rc = CM_Get_Device_ID_ListW(usb, ids.data(), size, flags);
+        if (rc == CR_BUFFER_SMALL) continue;
+        if (rc != CR_SUCCESS) throw std::runtime_error("USB enumeration failed");
+        Snapshot result;
+        for (auto id = ids.data(); *id; id += std::wcslen(id) + 1) {
+            DEVINST node{};
+            const auto kind = parentKind(id);
+            if (kind == Kind::Other || !target(id, node)) continue;
+            auto& nodes = kind == Kind::Boot ? result.boots : result.runtime;
+            nodes.push_back({node, kind, location(node), !_wcsicmp(id, bootId)});
+        }
+        return result;
+    }
+    throw std::runtime_error("USB topology kept changing");
 }
 
-bool wifiPresent() {
-    DEVINST node{};
-    return target(runtimeId, node);
-}
-
-// A composite device owns the serial number and hub port. Its MI_02 child
-// owns the network GUID. The child's instance suffix is assigned by Windows.
-bool findWifiInterface(DEVINST& node) {
-    DEVINST parent{}, child{};
-    if (!target(runtimeId, parent) || CM_Get_Child(&child, parent, 0) != CR_SUCCESS)
-        return false;
+// A composite device owns the hub port. Its MI_02 child owns the network GUID.
+bool findWifiInterface(const Parent& parent, DEVINST& node) {
+    DEVINST child{};
+    if (CM_Get_Child(&child, parent.node, 0) != CR_SUCCESS) return false;
     for (;;) {
         wchar_t id[MAX_DEVICE_ID_LEN]{};
         if (CM_Get_Device_IDW(child, id, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS &&
-            _wcsnicmp(id, wifiChild, _countof(wifiChild) - 1) == 0) {
+            (parent.kind == Kind::Aic ? instanceOf(id, L"USB\\VID_A69C&PID_8D81&MI_02\\")
+                                     : instanceOf(id, L"USB\\VID_368B&PID_8D81&MI_02\\"))) {
             node = child;
             return true;
         }
@@ -65,10 +91,10 @@ bool findWifiInterface(DEVINST& node) {
 
 // A PnP status of 0 alone did not prove that Windows had registered the
 // Wi-Fi interface. Match the NDIS GUID against the native WLAN service.
-std::string wlan() {
+std::string wlan(const Parent& parent, ULONGLONG* mac = nullptr) {
     DEVINST node{};
     ULONG status = 0, problem = 0;
-    if (!findWifiInterface(node) ||
+    if (!findWifiInterface(parent, node) ||
         CM_Get_DevNode_Status(&status, &problem, node, 0) != CR_SUCCESS ||
         !(status & DN_STARTED) || problem) return {};
     HKEY raw = nullptr;
@@ -98,6 +124,15 @@ std::string wlan() {
     }
     WlanCloseHandle(client, nullptr);
     if (description.empty()) return {};
+    if (mac) {
+        MIB_IF_ROW2 row{};
+        if (ConvertInterfaceGuidToLuid(&guid, &row.InterfaceLuid) != NO_ERROR ||
+            GetIfEntry2(&row) != NO_ERROR || row.PhysicalAddressLength != 6) return {};
+        ULONGLONG address = 0;
+        for (size_t i = 0; i < 6; ++i) address = (address << 8) | row.PermanentPhysicalAddress[i];
+        if (!validMac(address)) return {};
+        *mac = address;
+    }
     return utf8(description) + " " + utf8(guidText);
 }
 
@@ -167,17 +202,109 @@ void prerequisites() {
     checkUsbDk();
 }
 
-std::string deviceStatus() {
-    if (wifiPresent()) {
-        const auto live = wlan();
-        return live.empty() ? "8D81 present, MI_02 WLAN not ready" : "8D81 MI_02 WLAN ready: " + live;
-    }
-    DEVINST previous{};
-    if (target(oldWifiId, previous)) return "Previous 8D83 firmware active. Reconnect the board to load gtxaspec U02 IPC.";
-    return bootPresent() ? "8D80 bootloader present" : "No matching AIC board on any USB port";
+ULONGLONG registeredPeer() {
+    ULONGLONG value{};
+    DWORD bytes = sizeof(value);
+    const auto rc = RegGetValueW(HKEY_LOCAL_MACHINE, stateKey, L"CommercialMac",
+                                 RRF_RT_REG_QWORD, nullptr, &value, &bytes);
+    if (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND) return 0;
+    if (rc != ERROR_SUCCESS) failWin("Cannot read commercial adapter registration", rc);
+    if (!validMac(value)) throw std::runtime_error("Invalid commercial adapter registration");
+    return value;
 }
 
-int runOnce(HANDLE cancel, bool automatic) {
+ULONGLONG commercialPeer() {
+    const auto list = devices();
+    ULONGLONG mac = 0;
+    if (!list.boots.empty() || list.runtime.size() != 1 || list.runtime.front().path.empty() ||
+        wlan(list.runtime.front(), &mac).empty())
+        throw std::runtime_error("Connect only the working commercial WLAN adapter before dual setup");
+    return mac;
+}
+
+std::string deviceStatus() {
+    std::string result;
+    const auto list = devices();
+    const auto enrolled = registeredPeer();
+    bool foundPeer = false;
+    for (const auto& boot : list.boots) {
+        if (!result.empty()) result += '\n';
+        result += "8D80 bootloader present | " + utf8(boot.path);
+        if (!boot.exactBoot) result += " (unexpected instance)";
+    }
+    for (const auto& parent : list.runtime) {
+        if (!result.empty()) result += '\n';
+        const auto live = wlan(parent);
+        if (enrolled && !live.empty()) {
+            ULONGLONG mac = 0;
+            if (!wlan(parent, &mac).empty() && mac == enrolled) foundPeer = true;
+        }
+        result += live.empty() ? "8D81 present, MI_02 WLAN not ready" : "8D81 MI_02 WLAN ready: " + live;
+        result += " | " + utf8(parent.path);
+    }
+    if (enrolled) {
+        if (!result.empty()) result += '\n';
+        result += foundPeer ? "Registered peer: online" : "Registered peer: missing or not ready";
+    }
+    if (!result.empty()) return result;
+    DEVINST node{};
+    if (target(oldWifiId, node)) return "Previous 8D83 firmware active. Reconnect the board to load gtxaspec U02 IPC.";
+    return "No matching AIC board on any USB port";
+}
+
+namespace {
+bool peerReady(const Snapshot& list, ULONGLONG expected, const std::wstring& path) {
+    if (list.runtime.empty()) return !expected;
+    const auto& peer = list.runtime.front();
+    if (list.runtime.size() != 1 || peer.path.empty() || samePort(path, peer.path)) return false;
+    ULONGLONG mac = 0;
+    if (expected && wlan(peer, &mac).empty()) return false;
+    return peerAllowed(expected, list.runtime.size(), peer.kind, mac);
+}
+
+// Only a single, continuously present ROM on a known path is eligible.
+// Let a second ROM finish its native transition, then start a fresh grace period.
+bool waitForBoard(HANDLE cancel, bool automatic, ULONGLONG peer, BootWindow& window) {
+    const auto start = GetTickCount64();
+    const auto deadline = start + 20000;
+    bool detected = false;
+    for (;;) {
+        const auto list = devices();
+        const auto now = GetTickCount64();
+        if (list.boots.empty()) {
+            if (detected) {
+                report("Skipped: 8D80 switched or disconnected during native loading");
+                return false;
+            }
+            if (!automatic || now - start >= 2000) {
+                // No upload took place. Do not credit the arrival to an unrelated WLAN.
+                report("Skipped: No waiting 8D80 | runtime adapters: " + std::to_string(list.runtime.size()));
+                return false;
+            }
+        } else {
+            const auto& boot = list.boots.front();
+            if (!detected || (list.boots.size() == 1 && !samePort(window.path, boot.path) &&
+                              !boot.path.empty() && boot.exactBoot))
+                report("8D80 detected | " + utf8(boot.path));
+            detected = true;
+            if (window.ready(now, list.boots.size(), boot.exactBoot ? boot.node : 0, boot.path)) {
+                if (peerReady(list, peer, window.path)) return true;
+                if (!peer) {
+                    report("Skipped: ambiguous existing WLAN. Register the commercial card with Install-Dual.bat");
+                    return false;
+                }
+            }
+        }
+        if (now >= deadline) {
+            report("Skipped: missing registered commercial WLAN, multiple 8D80 devices or unstable boot identity");
+            return false;
+        }
+        pauseFor(cancel, 250);
+    }
+}
+} // namespace
+
+int runOnce(HANDLE cancel, bool automatic, ULONGLONG manualPeer) {
     // Keep the historic mutex name so older portable copies cannot run concurrently.
     Handle lock(CreateMutexW(nullptr, FALSE, L"Global\\AIC8800Loader-C7-USB7-4"), CloseHandle);
     if (!lock) failWin("Cannot create loader mutex");
@@ -186,59 +313,70 @@ int runOnce(HANDLE cancel, bool automatic) {
         throw std::runtime_error("Another loader instance is busy");
     struct Unlock { HANDLE m; ~Unlock() { ReleaseMutex(m); } } unlock{lock.get()};
 
-    bool loaded = false;
-    if (automatic && !bootPresent() && !wifiPresent()) {
-        for (int i=0; i<10 && !bootPresent() && !wifiPresent(); ++i) pauseFor(cancel, 200);
+    const auto saved = registeredPeer();
+    if (saved && manualPeer && saved != manualPeer)
+        throw std::runtime_error("Commercial adapter does not match the registered one");
+    const auto peer = saved ? saved : manualPeer;
+    BootWindow window;
+    if (!waitForBoard(cancel, automatic, peer, window)) return 2;
+    const auto& path = window.path;
+    if (automatic && coolingDown(path)) {
+        report("Suppressed repeat within 60s of unsuccessful attempt");
+        return 3;
     }
-    if (bootPresent() && !wifiPresent()) {
-        // First let the signed loader complete its own initialization.
-        pauseFor(cancel, 2300);
-        DEVINST node{};
-        if (target(bootId, node) && !wifiPresent()) {
-            const auto path = location(node);
-            report("8D80 detected | " + (path.empty() ? "unknown" : utf8(path)));
-            if (automatic && coolingDown(path)) {
-                report("Suppressed repeat within 60s of unsuccessful attempt");
-                return 3;
-            }
-            const auto image = firmware();
-            if (automatic) mark(nowSeconds(), path);
-            {
-                if (!bootPresent() || wifiPresent()) throw std::runtime_error("USB state changed before redirect");
-                auto transport = openBoard(cancel);
-                upload(*transport, image);
-                // Let the ROM disconnect before relinquishing the UsbDk handle.
-                Sleep(1500);
-            }
-            loaded = true;
-            report("C7 verified, gtxaspec U02 IPC: 376 blocks transferred and RAM checked. Waiting for 8D81 MI_02 WLAN");
-        }
+    const auto image = firmware();
+    const auto recheck = [&] {
+        const auto list = devices();
+        if (registeredPeer() != saved || list.boots.size() != 1 || !list.boots.front().exactBoot ||
+            list.boots.front().node != window.node || !samePort(path, list.boots.front().path) ||
+            !peerReady(list, peer, path))
+            throw std::runtime_error("USB identity or commercial peer changed before redirect");
+    };
+    recheck();
+    if (automatic) mark(nowSeconds(), path);
+    {
+        auto transport = openBoard(cancel, recheck);
+        upload(*transport, image);
+        Sleep(1500);
     }
-    if (!loaded && !wifiPresent()) {
-        report("Skipped: " + deviceStatus());
-        return 2;
-    }
-    // Windows can register the network device well before WlanSvc exposes its GUID.
-    // On a firmware change we observed a delay of about 50 seconds.
+    report("C7 verified, gtxaspec U02 IPC: 376 blocks transferred and RAM checked. Waiting for 8D81 MI_02 WLAN");
     constexpr DWORD wlanTimeoutSeconds = 90;
     const auto deadline = GetTickCount64() + wlanTimeoutSeconds * 1000ULL;
     bool seenRuntime = false;
+    bool boardReady = false;
     do {
-        if (wifiPresent()) seenRuntime = true;
-        else if (seenRuntime && bootPresent())
-            throw std::runtime_error("Board returned to 8D80 while waiting for WLAN");
-        const auto live = wlan();
-        if (!live.empty()) {
+        const auto list = devices();
+        for (const auto& parent : list.runtime) {
+            if (!uploadedDevice(parent.kind, path, parent.path)) continue;
+            seenRuntime = true;
+            const auto live = wlan(parent);
+            if (live.empty() || !samePort(path, location(parent.node))) continue;
+            boardReady = true;
+            if (peer) {
+                // The shared Wi-Fi driver may reconfigure the first adapter
+                // while binding the second. Confirm both are still distinct.
+                if (list.runtime.size() != 2 || !list.boots.empty()) continue;
+                const auto& other = list.runtime[parent.node == list.runtime[0].node ? 1 : 0];
+                ULONGLONG peerMac = 0, boardMac = 0;
+                if (other.path.empty() || samePort(path, other.path) ||
+                    wlan(other, &peerMac).empty() || wlan(parent, &boardMac).empty() ||
+                    !distinctPair(peer, peerMac, boardMac) || !samePort(path, location(parent.node)))
+                    continue;
+                report("Registered commercial WLAN also ready | " + utf8(other.path));
+            }
             if (automatic) mark(0);
-            report(std::string(loaded ? "Loaded" : "Already ready, skipped upload") +
-                   " | 8D81 MI_02 WLAN: " + live);
+            report("Loaded | 8D81 MI_02 WLAN: " + live + " | " + utf8(path));
             return 0;
+        }
+        for (const auto& boot : list.boots) {
+            if (seenRuntime && samePort(path, boot.path))
+                throw std::runtime_error("Board returned to 8D80 while waiting for WLAN");
         }
         pauseFor(cancel, 500);
     } while (GetTickCount64() < deadline);
+    if (peer && boardReady)
+        throw std::runtime_error("C7 WLAN appeared but two distinct adapters including the registered peer were not confirmed");
     throw std::runtime_error("8D81 MI_02 WLAN not confirmed within " +
                              std::to_string(wlanTimeoutSeconds) + " seconds: " + deviceStatus());
 }
 } // namespace aic
-
-

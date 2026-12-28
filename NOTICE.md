@@ -5,9 +5,11 @@
 | 项目 | 来源与版本 |
 |---|---|
 | Wi-Fi 固件和配套补丁 | [gtxaspec/aic8800-wifi](https://github.com/gtxaspec/aic8800-wifi) 的 [USB/driver_fw/fw/aic8800D80](https://github.com/gtxaspec/aic8800-wifi/tree/3d00b5396bd1a177dfb94e0cd34aee876aa235fd/USB/driver_fw/fw/aic8800D80)，U02 IPC 主固件 g1ee3f1e，蓝牙补丁 60e9303 |
-| USB 加载驱动 | AIC `aicloadfw.inf` 12.60.30.214，配套 SYS 和 CAT，来源为本机 Driver Store |
+| USB 加载驱动 | AIC `aicloadfw.inf` 12.60.30.200，配套 SYS 和 CAT，取自 [FENVI 官方驱动包](https://download.fenvi.com/support/USB/AX900BT54%28AIC8800%29.zip) 的 `app/win10_x64` 目录 |
 | 网卡驱动 | AIC `aicusbwifi.inf` 14.46.40.644，配套 SYS 和 CAT，来源为本机 Driver Store |
 | UsbDk | Red Hat, Inc. 签名的 `UsbDk_1.0.22_x64.msi`，本机原始离线安装包。[上游项目](https://github.com/daynix/UsbDk) |
+
+FENVI 原 ZIP 的 SHA-256 为 `A4794D03BCBB90FE2B7540D70150624FBA8F5CD8AC2990691AD4ADA5AEB88359`。仅提取加载驱动三件套。随包 `aicloadfw.sys` 的 SHA-256 为 `73F7ED1A6E6249C41A253B443DBF3D011862B88C83C2A6078F3DA2CD6C204BC1`。INF 和 SYS 均通过原厂 CAT 的 Windows 内核签名验证。
 
 固件和加载流程的参考源码固定在提交 [`3d00b5396bd1a177dfb94e0cd34aee876aa235fd`](https://github.com/gtxaspec/aic8800-wifi/commit/3d00b5396bd1a177dfb94e0cd34aee876aa235fd)。[上游加载器](https://github.com/gtxaspec/aic8800-wifi/tree/3d00b5396bd1a177dfb94e0cd34aee876aa235fd/USB/driver_fw/drivers/aic8800/aic_load_fw) 中的 `aic_compat_8800d80.h`、`aic_compat_8800d80.c`、`aicbluetooth.c` 和 `aicbluetooth_cmds.c` 分别提供型号判断、启动顺序、补丁和 USB 命令格式的依据。
 

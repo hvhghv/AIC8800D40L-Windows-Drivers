@@ -9,6 +9,6 @@ cl %FLAGS% ..\tests\board_tests.cpp /Fe:board_tests.exe || exit /b 1
 board_tests.exe || exit /b 1
 cl %FLAGS% ..\src\rom.cpp ..\tests\rom_tests.cpp /Fe:rom_tests.exe || exit /b 1
 rom_tests.exe || exit /b 1
-cl %FLAGS% ..\src\main.cpp ..\src\service.cpp ..\src\device.cpp ..\src\install.cpp ..\src\usb.cpp rom.obj firmware.res /Fe:AIC8800Loader.exe /link /DYNAMICBASE /NXCOMPAT /GUARD:CF /HIGHENTROPYVA /INCREMENTAL:NO advapi32.lib cfgmgr32.lib wlanapi.lib bcrypt.lib shell32.lib ole32.lib uuid.lib || exit /b 1
+cl %FLAGS% ..\src\main.cpp ..\src\service.cpp ..\src\device.cpp ..\src\install.cpp ..\src\usb.cpp rom.obj firmware.res /Fe:AIC8800Loader.exe /link /DYNAMICBASE /NXCOMPAT /GUARD:CF /HIGHENTROPYVA /INCREMENTAL:NO advapi32.lib cfgmgr32.lib wlanapi.lib iphlpapi.lib bcrypt.lib shell32.lib ole32.lib uuid.lib || exit /b 1
 AIC8800Loader.exe --check-image || exit /b 1
 exit /b 0

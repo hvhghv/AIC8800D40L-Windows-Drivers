@@ -161,9 +161,10 @@ class UsbTransport final : public Transport {
     }
 
 public:
-    explicit UsbTransport(HANDLE cancel) : cancel_(cancel) {
+    UsbTransport(HANDLE cancel, const std::function<void()>& recheck) : cancel_(cancel) {
         remaining();
         auto id = selectBoard(api_);
+        recheck(); // Revalidate PnP ownership after UsbDk enumeration, before redirect.
         remaining();
         HANDLE redirect = api_.start(&id);
         if (!redirect || redirect == INVALID_HANDLE_VALUE) fail("UsbDk redirect failed");
@@ -180,7 +181,7 @@ void checkUsbDk() {
     (void)Api{};
 }
 
-std::unique_ptr<Transport> openBoard(HANDLE cancel) {
-    return std::make_unique<UsbTransport>(cancel);
+std::unique_ptr<Transport> openBoard(HANDLE cancel, const std::function<void()>& recheck) {
+    return std::make_unique<UsbTransport>(cancel, recheck);
 }
 } // namespace aic

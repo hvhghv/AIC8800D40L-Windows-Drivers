@@ -122,7 +122,7 @@ void printService() {
              <<" | USB trigger: "<<(hasTrigger(svc.get())?"A69C:8D80":"missing or unexpected")<<"\n";
 }
 
-void setup(bool remove) {
+void setup(bool remove, ULONGLONG peer) {
     const std::wstring dir=folder(), exe=dir+binary, log=dir+L"\\AIC8800Loader.log";
     auto scm=manager(SC_MANAGER_CONNECT|(remove ? 0 : SC_MANAGER_CREATE_SERVICE));
     auto svc=find(scm.get(),SERVICE_QUERY_CONFIG|SERVICE_QUERY_STATUS|SERVICE_CHANGE_CONFIG|
@@ -152,6 +152,8 @@ void setup(bool remove) {
     Sc usbdk(OpenServiceW(scm.get(),L"UsbDk",SERVICE_QUERY_STATUS),CloseServiceHandle);
     if (!usbdk) throw std::runtime_error("UsbDk driver is not installed");
     const bool fresh=!svc;
+    const auto previousPeer = fresh ? 0 : registeredPeer();
+    bool peerChanged = false;
     if (fresh) {
         if (!CreateDirectoryW(dir.c_str(),nullptr)) failWin("Cannot create new protected installation directory");
     } else stop(svc.get());
@@ -184,11 +186,25 @@ void setup(bool remove) {
         SERVICE_DESCRIPTIONW description{desc};
         if (!ChangeServiceConfig2W(svc.get(),SERVICE_CONFIG_DESCRIPTION,&description))
             failWin("Cannot set service description");
+        // Persist only the physical address, never a particular USB port.
+        // An ordinary update must not silently remove an existing dual-card guard.
+        if (peer) {
+            if (commercialPeer() != peer) throw std::runtime_error("Commercial adapter changed during setup");
+            const auto rc = RegSetKeyValueW(HKEY_LOCAL_MACHINE,stateKey,L"CommercialMac",
+                                             REG_QWORD,&peer,sizeof(peer));
+            if (rc != ERROR_SUCCESS) failWin("Cannot register commercial adapter",rc);
+            peerChanged = true;
+        }
         setTrigger(svc.get());
         if (!hasTrigger(svc.get())) throw std::runtime_error("USB trigger readback failed");
         if (!StartServiceW(svc.get(),0,nullptr) && GetLastError()!=ERROR_SERVICE_ALREADY_RUNNING)
             failWin("Initial service start failed");
     } catch (...) {
+        if (peerChanged && !fresh) {
+            if (previousPeer) RegSetKeyValueW(HKEY_LOCAL_MACHINE,stateKey,L"CommercialMac",
+                                              REG_QWORD,&previousPeer,sizeof(previousPeer));
+            else RegDeleteKeyValueW(HKEY_LOCAL_MACHINE,stateKey,L"CommercialMac");
+        }
         if (staged) DeleteFileW(next.c_str());
         if (fresh) {
             if (svc) DeleteService(svc.get());

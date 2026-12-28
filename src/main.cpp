@@ -1,5 +1,7 @@
 #include "app.hpp"
 #include "usb.hpp"
+#include "board.hpp"
+#include <cwchar>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <iostream>
@@ -36,26 +38,40 @@ int wmain(int argc,wchar_t** argv) {
         if (argc!=2 && argc!=1) op=L"--help";
         if (op==L"--service") return dispatchService();
         SetConsoleOutputCP(CP_UTF8);
-        if (op==L"--install" || op==L"--uninstall" || op==L"--load") {
+        constexpr wchar_t manual[] = L"--load-dual=";
+        const bool oneShot=op.rfind(manual,0)==0;
+        ULONGLONG mac=0;
+        if (oneShot) {
+            const auto value=op.substr(_countof(manual)-1);
+            if (value.size()!=12 || value.find_first_not_of(L"0123456789ABCDEFabcdef")!=std::wstring::npos ||
+                !validMac(mac=std::wcstoull(value.c_str(),nullptr,16)))
+                throw std::runtime_error("Invalid commercial adapter address");
+        }
+        if (op==L"--install" || op==L"--install-dual" || op==L"--uninstall" || op==L"--load" || oneShot) {
             if (!IsUserAnAdmin()) return elevated(op);
-            if (op==L"--load") {
+            if (op==L"--load" || oneShot) {
                 Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr),CloseHandle);
                 if (!cancel) failWin("Cannot create event");
-                return runOnce(cancel.get(),false);
+                return runOnce(cancel.get(),false,mac);
             }
-            setup(op==L"--uninstall");
+            setup(op==L"--uninstall", op==L"--install-dual" ? commercialPeer() : 0);
+        } else if (op==L"--check-peer") {
+            (void)commercialPeer();
+            std::cout<<"One eligible WLAN with a permanent address. No changes made.\n";
         } else if (op==L"--check-image") {
             (void)firmware();
             std::cout<<"gtxaspec U02 IPC firmware bundle SHA-256 OK (5 files, 384668 bytes).\n";
         } else if (op==L"--status" || op==L"--check") {
             if (op==L"--status") {
                 printService();
+                std::cout << (registeredPeer() ? "Mode: dual (commercial adapter registered)\n"
+                                               : "Mode: single (no commercial adapter registered)\n");
                 std::cout<<deviceStatus()<<'\n';
             }
             prerequisites();
             std::cout<<"gtxaspec U02 IPC 固件 SHA-256 及 UsbDk 接口检查通过。\n";
         } else {
-            std::cout<<"AIC8800Loader.exe --install | --uninstall | --status | --check | --check-image | --load\n";
+            std::cout<<"AIC8800Loader.exe --install | --install-dual | --check-peer | --uninstall | --status | --check | --check-image | --load\n";
             return op==L"--help" ? 0 : 1;
         }
         return 0;

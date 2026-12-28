@@ -73,9 +73,9 @@ function Get-FirmwareBundle {
 }
 
 $drivers = [ordered]@{
-    'boot\aicloadfw.inf'       = '3683b1297db07ae23398e4a80bad36c966d08d7d292e8e2f7b398dc1b76e2887'
-    'boot\aicloadfw.cat'       = '043b7297ee0c24bd43d15915f4ac243357fa3616b5f87882a65e3fbabc3ebc1b'
-    'boot\aicloadfw.sys'       = 'db552a69deb76c3e04809939e2637edc6db5b9a8a9ebb206f6901764ffc45db7'
+    'boot\aicloadfw.inf'       = '927ff1a408469f9231a6e07ba2b8d2111f230b80505b2b4a6032c9f97ae33dfd'
+    'boot\aicloadfw.cat'       = 'e1c2b42d287f4b058949ca8a20c3a947cec7b34da12f1a4a17fef04bc80091f6'
+    'boot\aicloadfw.sys'       = '73f7ed1a6e6249c41a253b443dbf3d011862b88c83c2a6078f3da2cd6c204bc1'
     'wifi\aicusbwifi.inf'      = '1be9a6e52c3ba3ad9099aa69d3b5e9cb7e0d503981080d9b0e6ef2c043ee0b5f'
     'wifi\aicusbwifi.cat'      = 'a219c63f8302cdf9746ec01ba08c06b71fb1dac76a74fc0a12a83b22b045e41b'
     'wifi\aicusbwifi.sys'      = '26769d03aa031c4b7a10e275476e229772fd9e8657ef983902e83bbefc6a9641'
@@ -120,8 +120,15 @@ try {
 # Only explicitly listed inputs go into the deployable bundle.
 $files = [ordered]@{
     'AIC8800Loader.exe' = "$build\AIC8800Loader.exe"
+    'Install-Dual.bat' = "$root\packaging\Install-Dual.bat"
+    'Start-Dual.cmd' = "$root\packaging\Start-Dual.cmd"
+    'Start-Dual.ps1' = "$root\packaging\Start-Dual.ps1"
+    'Repair-Boot-200.cmd' = "$root\packaging\Repair-Boot-200.cmd"
+    'Repair-Boot-200.ps1' = "$root\packaging\Repair-Boot-200.ps1"
     'install.bat' = "$root\packaging\install.bat"
     'install.ps1' = "$root\packaging\install.ps1"
+    'diagnose.bat' = "$root\packaging\diagnose.bat"
+    'diagnose.ps1' = "$root\packaging\diagnose.ps1"
     'uninstall.bat' = "$root\packaging\uninstall.bat"
     'README.md' = "$root\README.md"
     'NOTICE.md' = "$root\NOTICE.md"

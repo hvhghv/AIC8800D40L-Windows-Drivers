@@ -19,11 +19,13 @@ using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 std::string utf8(const std::wstring& text);
 Bytes firmware();
 void prerequisites();
-int runOnce(HANDLE cancel, bool automatic);
+ULONGLONG registeredPeer();
+ULONGLONG commercialPeer();
+int runOnce(HANDLE cancel, bool automatic, ULONGLONG manualPeer = 0);
 std::string deviceStatus();
 void report(const std::string& message);
 int dispatchService();
-void setup(bool remove);
+void setup(bool remove, ULONGLONG peer = 0);
 void printService();
 } // namespace aic
 
